@@ -1,0 +1,29 @@
+# macOS
+.DS_Store
+
+# Docker / local environment
+.env
+.env.*
+!.env.example
+
+# .NET
+**/bin/
+**/obj/
+
+# Java / Maven
+**/target/
+
+# Python
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# IDEs
+.idea/
+.vscode/
+
+# Logs
+*.log
+

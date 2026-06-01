@@ -1,9 +1,12 @@
 # HXLLDEV Store
 
+[![CI](https://github.com/hxllzindev/hxlldev-store/actions/workflows/ci.yml/badge.svg)](https://github.com/hxllzindev/hxlldev-store/actions/workflows/ci.yml)
+
 Visão geral
 - Projeto composto por microserviços: Orders (ASP.NET Minimal API), Inventory (Spring Boot), Payments (Python).
 - Comunicação entre serviços por eventos usando Kafka; eventos persistidos em Postgres (event store).
 - Padrões principais: Saga para orquestração de transações distribuídas e Event Sourcing para histórico de eventos.
+- Este projeto é uma simulação arquitetural de e-commerce distribuído, criada para demonstrar integração entre serviços, mensageria e consistência eventual em ambiente local com Docker.
 
 Fluxo resumido (passo a passo)
 1. O cliente cria um pedido via frontend (`POST /orders`). Se `customerId` não for enviado, o serviço aplica `001` como padrão.
@@ -18,6 +21,20 @@ Fluxo resumido (passo a passo)
 	- Event Sourcing: eventos de pedido persistidos em Postgres.
 	- Orquestração via Saga: coordenação de reserva de estoque e processamento de pagamento.
 	- Dashboard simples para criar pedidos e visualizar eventos de Orders e Payments.
+
+O que este projeto demonstra:
+- Modelagem de uma arquitetura distribuída orientada a eventos.
+- Comunicação assíncrona entre microserviços com Kafka.
+- Persistência de histórico de eventos por serviço.
+- Orquestração de fluxo transacional usando Saga.
+- Empacotamento e execução local com Docker Compose.
+- Pipeline básico de CI com build/test dos serviços.
+
+Limitações intencionais da simulação:
+- O processamento de pagamento usa aprovação/rejeição simulada.
+- O valor do pagamento é mockado no orquestrador.
+- O estoque inicial usa produto de demonstração (`abc`).
+- Não há autenticação, observabilidade completa ou deploy em nuvem.
 
 Estrutura da aplicação
 
