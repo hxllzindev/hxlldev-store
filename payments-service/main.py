@@ -1,13 +1,28 @@
 import json
 import os
 import random
+import secrets
 import threading
+import uuid
 from datetime import datetime
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from confluent_kafka import Producer, Consumer
 from database import SessionLocal, PaymentEvent
 
 app = FastAPI()
+
+API_KEY = os.environ.get("HXLL_API_KEY", "")
+if len(API_KEY) < 24:
+    raise RuntimeError("HXLL_API_KEY must contain at least 24 characters")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5106", "http://127.0.0.1:5106"],
+    allow_credentials=False,
+    allow_methods=["GET"],
+    allow_headers=["X-API-Key", "Content-Type"],
+)
 
 # Configurar produtor Kafka
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
@@ -51,9 +66,14 @@ def consume_payment_commands():
             continue
 
         try:
+            if len(msg.value()) > 16_384:
+                continue
             data = json.loads(msg.value().decode('utf-8'))
             order_id = data['orderId']
             amount = data.get('amount', 0)
+            uuid.UUID(order_id)
+            if not isinstance(amount, (int, float)) or isinstance(amount, bool) or amount <= 0 or amount > 1_000_000:
+                raise ValueError("invalid amount")
 
             print(f"💰 Processando pagamento: Pedido {order_id}, Valor R${amount}")
 
@@ -104,9 +124,18 @@ thread.start()
 def root():
     return {"service": "payments-service", "status": "running"}
 
+def require_api_key(x_api_key: str = Header(default="")):
+    if not secrets.compare_digest(API_KEY, x_api_key):
+        raise HTTPException(status_code=401, detail="Credencial inválida")
+
 @app.get("/payments/{order_id}")
-def get_payment_events(order_id: str):
+def get_payment_events(order_id: str, _: None = Depends(require_api_key)):
     """Consulta eventos de pagamento de um pedido"""
+    try:
+        uuid.UUID(order_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="order_id inválido") from exc
+
     db = SessionLocal()
     try:
         events = db.query(PaymentEvent)\

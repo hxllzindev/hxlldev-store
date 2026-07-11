@@ -15,8 +15,6 @@ services:
     container_name: kafka
     depends_on:
       - zookeeper
-    ports:
-      - "9092:9092"
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
@@ -30,11 +28,9 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: postgres
-    ports:
-      - "5432:5432"
     environment:
       POSTGRES_USER: saga
-      POSTGRES_PASSWORD: saga123
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}"
     volumes:
       - ./init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql
       - pgdata:/var/lib/postgresql/data
@@ -48,11 +44,14 @@ services:
       dockerfile: Dockerfile
     container_name: orders-service
     ports:
-      - "5106:5106"
+      - "127.0.0.1:5106:5106"
     environment:
       ASPNETCORE_URLS: "http://+:5106"
-      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=orders_db;Username=saga;Password=saga123"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_DB: "orders_db"
       Kafka__BootstrapServers: "kafka:9092"
+      HXLL_API_KEY: "${HXLL_API_KEY:?Defina HXLL_API_KEY no arquivo .env}"
     depends_on:
       - postgres
       - kafka
@@ -64,12 +63,10 @@ services:
       context: ./inventory-service
       dockerfile: Dockerfile
     container_name: inventory-service
-    ports:
-      - "8080:8080"
     environment:
       SPRING_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/inventory_db"
       SPRING_DATASOURCE_USERNAME: saga
-      SPRING_DATASOURCE_PASSWORD: saga123
+      SPRING_DATASOURCE_PASSWORD: "${POSTGRES_PASSWORD}"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
       - postgres
@@ -83,10 +80,13 @@ services:
       dockerfile: Dockerfile
     container_name: payments-service
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
     environment:
-      DATABASE_URL: "postgresql://saga:saga123@postgres:5432/payments_db"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_DB: "payments_db"
       KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      HXLL_API_KEY: "${HXLL_API_KEY:?Defina HXLL_API_KEY no arquivo .env}"
     depends_on:
       - postgres
       - kafka

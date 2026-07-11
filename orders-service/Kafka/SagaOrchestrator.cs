@@ -115,9 +115,9 @@ public class SagaOrchestrator : BackgroundService
                             break;
                     }
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
-                    Console.WriteLine($"Erro no orquestrador: {ex.Message}");
+                    Console.Error.WriteLine("Falha interna no processamento de evento da saga.");
                 }
             }
         }, stoppingToken);
