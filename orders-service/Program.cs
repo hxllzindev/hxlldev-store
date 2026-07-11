@@ -1,21 +1,44 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using orders_service.Data;
 using orders_service.Domain;
 using orders_service.Kafka;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = 64 * 1024;
+});
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.PropertyNameCaseInsensitive = true;
+    options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
 });
+
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    var dbPassword = builder.Configuration["POSTGRES_PASSWORD"]
+        ?? throw new InvalidOperationException("POSTGRES_PASSWORD is required");
+    connectionString = new NpgsqlConnectionStringBuilder
+    {
+        Host = builder.Configuration["POSTGRES_HOST"] ?? "postgres",
+        Port = 5432,
+        Database = builder.Configuration["POSTGRES_DB"] ?? "orders_db",
+        Username = builder.Configuration["POSTGRES_USER"] ?? "saga",
+        Password = dbPassword
+    }.ConnectionString;
+}
 
 // Configurar PostgreSQL
 builder.Services.AddDbContext<OrderDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")
-        ?? "Host=localhost;Database=orders_db;Username=saga;Password=saga123"));
+    options.UseNpgsql(connectionString));
 
 // Registrar serviços Kafka
 builder.Services.AddSingleton<KafkaProducer>();
@@ -23,17 +46,87 @@ builder.Services.AddHostedService<SagaOrchestrator>();
 
 var app = builder.Build();
 
+var apiKey = builder.Configuration["HXLL_API_KEY"];
+if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length < 24)
+    throw new InvalidOperationException("HXLL_API_KEY must contain at least 24 characters");
+
+var browserSession = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+const string browserCookie = "HxllDashboardSession";
+
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    context.Response.Headers["X-Frame-Options"] = "DENY";
+    context.Response.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
+    context.Response.Headers["Cross-Origin-Resource-Policy"] = "same-origin";
+    context.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()";
+    context.Response.Headers["Content-Security-Policy"] =
+        "default-src 'self'; base-uri 'none'; connect-src 'self'; font-src 'self'; form-action 'self'; " +
+        "frame-ancestors 'none'; img-src 'none'; object-src 'none'; script-src 'self'; style-src 'self'";
+
+    if (context.Request.Path == "/" || context.Request.Path == "/index.html" ||
+        context.Request.Path.StartsWithSegments("/orders"))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+    }
+
+    if (HttpMethods.IsGet(context.Request.Method) &&
+        (context.Request.Path == "/" || context.Request.Path == "/index.html"))
+    {
+        context.Response.Cookies.Append(browserCookie, browserSession, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = context.Request.IsHttps,
+            SameSite = SameSiteMode.Strict,
+            Path = "/",
+            IsEssential = true
+        });
+    }
+
+    await next();
+});
+
+app.Use(async (context, next) =>
+{
+    if (!context.Request.Path.StartsWithSegments("/orders"))
+    {
+        await next();
+        return;
+    }
+
+    var suppliedKey = context.Request.Headers["X-API-Key"].ToString();
+    var hasApiKey = ApiKeyMatches(apiKey, suppliedKey);
+    var suppliedSession = context.Request.Cookies[browserCookie] ?? string.Empty;
+    var fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();
+    var expectedOrigin = $"{context.Request.Scheme}://{context.Request.Host}";
+    var suppliedOrigin = context.Request.Headers["Origin"].ToString();
+    var originIsValid = !HttpMethods.IsPost(context.Request.Method) ||
+        string.Equals(expectedOrigin, suppliedOrigin, StringComparison.OrdinalIgnoreCase);
+    var hasBrowserSession = string.Equals(fetchSite, "same-origin", StringComparison.Ordinal) &&
+        originIsValid && ApiKeyMatches(browserSession, suppliedSession);
+
+    if (!hasApiKey && !hasBrowserSession)
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        await context.Response.WriteAsJsonAsync(new { error = "Credencial inválida" });
+        return;
+    }
+
+    await next();
+});
+
 // Endpoint para criar pedido
 app.MapPost("/orders", async (CreateOrderRequest request, OrderDbContext db, KafkaProducer kafka) =>
 {
     try
     {
-        // Aplicar valor padrão para CustomerId se vazio (começo: "001")
-        var customerId = string.IsNullOrWhiteSpace(request.CustomerId) ? "001" : request.CustomerId;
+        var customerId = string.IsNullOrWhiteSpace(request.CustomerId) ? "demo-customer" : request.CustomerId.Trim();
         var requestWithDefault = request with { CustomerId = customerId };
 
-        if (requestWithDefault.Items == null || requestWithDefault.Items.Count == 0)
-            return Results.BadRequest(new { error = "Items não pode estar vazio" });
+        var validationError = ValidateOrder(requestWithDefault);
+        if (validationError is not null)
+            return Results.BadRequest(new { error = validationError });
 
         var orderId = Guid.NewGuid();
 
@@ -60,11 +153,11 @@ app.MapPost("/orders", async (CreateOrderRequest request, OrderDbContext db, Kaf
                 items = requestWithDefault.Items
             });
 
-            _ = kafka.ProduceAsync("order-created", orderId.ToString(), message).ConfigureAwait(false);
+            await kafka.ProduceAsync("order-created", orderId.ToString(), message);
         }
-        catch (Exception kafkaEx)
+        catch (Exception)
         {
-            Console.WriteLine($"⚠️ Erro ao publicar no Kafka: {kafkaEx.Message}");
+            Console.Error.WriteLine("Falha interna ao publicar evento de pedido.");
             // Não falha a requisição se Kafka falhar - o evento foi salvo no banco
         }
 
@@ -75,10 +168,10 @@ app.MapPost("/orders", async (CreateOrderRequest request, OrderDbContext db, Kaf
             message = "Pedido criado e enviado para processamento"
         });
     }
-    catch (Exception ex)
+    catch (Exception)
     {
-        Console.WriteLine($"❌ Erro ao criar pedido: {ex.Message}");
-        return Results.Problem(detail: ex.Message, statusCode: StatusCodes.Status500InternalServerError, title: "Erro ao criar pedido");
+        Console.Error.WriteLine("Falha interna ao criar pedido.");
+        return Results.Problem(statusCode: StatusCodes.Status500InternalServerError, title: "Erro ao criar pedido");
     }
 });
 
@@ -97,19 +190,18 @@ app.MapGet("/orders/{orderId}", async (string orderId, OrderDbContext db) =>
             .ToListAsync();
 
         if (events.Count == 0)
-            return Results.NotFound(new { error = $"Nenhum pedido encontrado com ID: {orderId}" });
+            return Results.NotFound(new { error = "Pedido não encontrado" });
 
         return Results.Ok(events.Select(e => new
         {
             e.EventType,
-            e.Data,
             e.Timestamp
         }));
     }
-    catch (Exception ex)
+    catch (Exception)
     {
-        Console.WriteLine($"❌ Erro ao consultar pedido: {ex.Message}");
-        return Results.Problem(detail: ex.Message, statusCode: StatusCodes.Status500InternalServerError, title: "Erro ao consultar pedido");
+        Console.Error.WriteLine("Falha interna ao consultar pedido.");
+        return Results.Problem(statusCode: StatusCodes.Status500InternalServerError, title: "Erro ao consultar pedido");
     }
 });
 
@@ -117,6 +209,33 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.Run();
+
+static string? ValidateOrder(CreateOrderRequest request)
+{
+    if (!Regex.IsMatch(request.CustomerId, "^[A-Za-z0-9_-]{1,64}$"))
+        return "customerId deve ser um identificador pseudônimo de 1 a 64 caracteres";
+
+    if (request.Items is null || request.Items.Count != 1)
+        return "Este ambiente de demonstração aceita exatamente um item por pedido";
+
+    var item = request.Items[0];
+    if (string.IsNullOrWhiteSpace(item.ProductId) ||
+        !Regex.IsMatch(item.ProductId, "^[A-Za-z0-9_-]{1,64}$"))
+        return "productId inválido";
+
+    if (item.Quantity is < 1 or > 100)
+        return "quantity deve estar entre 1 e 100";
+
+    return null;
+}
+
+static bool ApiKeyMatches(string expected, string supplied)
+{
+    var expectedBytes = Encoding.UTF8.GetBytes(expected);
+    var suppliedBytes = Encoding.UTF8.GetBytes(supplied);
+    return expectedBytes.Length == suppliedBytes.Length &&
+           CryptographicOperations.FixedTimeEquals(expectedBytes, suppliedBytes);
+}
 
 // Models
 record CreateOrderRequest(string CustomerId, List<OrderItem> Items);

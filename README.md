@@ -9,7 +9,7 @@ Visão geral
 - Este projeto é uma simulação arquitetural de e-commerce distribuído, criada para demonstrar integração entre serviços, mensageria e consistência eventual em ambiente local com Docker.
 
 Fluxo resumido (passo a passo)
-1. O cliente cria um pedido via frontend (`POST /orders`). Se `customerId` não for enviado, o serviço aplica `001` como padrão.
+1. O cliente cria um pedido via frontend (`POST /orders`). Se `customerId` não for enviado, o serviço aplica `demo-customer` como padrão.
 2. O Orders service valida, persiste um `OrderEvent` no banco e publica um evento (`order-created`) no Kafka.
 3. Inventory e Payments consomem o evento e executam suas ações (reservar estoque, processar pagamento).
 4. O `SagaOrchestrator` coordena o fluxo, lidando com confirmações e compensações quando necessário.
@@ -17,7 +17,7 @@ Fluxo resumido (passo a passo)
 - Tecnologias: C# (.NET / ASP.NET Minimal API), Java (Spring Boot), Python, Kafka, PostgreSQL, Docker, HTML/CSS/JS (frontend).
 
 - Funcionalidades principais:
-	- Criação de pedidos (`POST /orders`) com valor padrão de `customerId` = "001" quando não informado.
+	- Criação de pedidos (`POST /orders`) com valor padrão de `customerId` = `demo-customer` quando não informado.
 	- Event Sourcing: eventos de pedido persistidos em Postgres.
 	- Orquestração via Saga: coordenação de reserva de estoque e processamento de pagamento.
 	- Dashboard simples para criar pedidos e visualizar eventos de Orders e Payments.
@@ -34,7 +34,9 @@ Limitações intencionais da simulação:
 - O processamento de pagamento usa aprovação/rejeição simulada.
 - O valor do pagamento é mockado no orquestrador.
 - O estoque inicial usa produto de demonstração (`abc`).
-- Não há autenticação, observabilidade completa ou deploy em nuvem.
+- A autenticação usa uma chave local compartilhada; não representa contas, sessões ou autorização multiusuário.
+- Não há observabilidade completa ou deploy em nuvem.
+- Use apenas identificadores fictícios/pseudônimos. Não insira nome, e-mail, CPF, endereço, cartão ou outros dados reais.
 
 Estrutura da aplicação
 
@@ -66,8 +68,16 @@ Responsabilidades principais:
 Como executar
 
 ```bash
+cp .env.example .env
+```
+
+Substitua os dois valores por segredos aleatórios com pelo menos 24 caracteres e depois inicie:
+
+```bash
 docker-compose up -d --build
 ```
+
+Se o volume PostgreSQL já existia antes da troca de senha, a senha gravada no banco precisa ser rotacionada. Em um ambiente de demonstração sem dados importantes, `docker-compose down -v` recria o banco, mas apaga todo o conteúdo local.
 
 Pronto! Todos os serviços, banco de dados e message broker sobem em segundo plano via Docker Compose. Não é necessário abrir terminais separados para Orders, Inventory ou Payments.
 
@@ -80,20 +90,19 @@ docker-compose ps
 Resultado esperado:
 
 ```text
-orders-service      Up   0.0.0.0:5106->5106/tcp
-inventory-service   Up   0.0.0.0:8080->8080/tcp
-payments-service    Up   0.0.0.0:8002->8002/tcp
-kafka               Up   0.0.0.0:9092->9092/tcp
-postgres            Up   0.0.0.0:5432->5432/tcp
+orders-service      Up   127.0.0.1:5106->5106/tcp
+inventory-service   Up
+payments-service    Up   127.0.0.1:8002->8002/tcp
+kafka               Up
+postgres            Up
 zookeeper           Up
 ```
 
 Acessos:
 - **Orders**: http://localhost:5106 (dashboard com frontend incluído)
-- **Inventory**: http://localhost:8080
 - **Payments**: http://localhost:8002
-- **Kafka**: localhost:9092
-- **PostgreSQL**: localhost:5432
+
+Orders e Payments ficam limitados ao loopback. Inventory, Kafka e PostgreSQL não publicam portas no host. Digite no dashboard a mesma `HXLL_API_KEY` configurada no arquivo `.env`.
 
 Se `localhost` não responder no navegador, tente:
 
@@ -108,3 +117,8 @@ docker-compose down
 ```
 
 O projeto é intencionalmente compacto para demonstrar arquitetura distribuída, padrões de consistência e experiência prática com mensageria e persistência de eventos.
+
+Privacidade e segurança:
+- [PRIVACY.md](PRIVACY.md) descreve dados, minimização, retenção e direitos LGPD.
+- [SECURITY.md](SECURITY.md) descreve limites, reporte e resposta a incidentes.
+- [SECURITY_AUDIT.md](SECURITY_AUDIT.md) registra o teste e as correções verificadas.
